@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: curiosity-dashboard
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: CURIOSITY_USER
+        value: curiosity
+      - key: CURIOSITY_PASSWORD
+        generateValue: true
+      - key: CURIOSITY_DATA
+        value: /var/data/curiosity
+    disk:
+      name: curiosity-data
+      mountPath: /var/data
+      sizeGB: 1
