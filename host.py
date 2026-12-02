@@ -14,7 +14,7 @@ os.environ['CURIOSITY_ORIGIN']=ORIGIN;os.environ['CURIOSITY_DATA']=str(DATA)
 DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
 os.chmod(DATA,0o700)
 os.umask(0o077)
-import dashboard, planning, notion_local, recommendations
+import dashboard, planning, notion_local, recommendations, research_agent
 KEYS={'curiosity.saved','curiosity.seen','curiosity.readMeta','curiosity.feedback','curiosity.journals','curiosity.calendars','curiosity.dailyFive','curiosity.library','curiosity.libraryDate','curiosity.todoAdded','curiosity.fiveConfig','curiosity.fiveRatings','curiosity.fiveHistory','curiosity.fiveExcluded'}
 STATE=DATA/'state.json'; STATE_LOCK=threading.RLock(); LIMIT=32*1024*1024
 EXPECTED='Basic '+base64.b64encode((USER+':'+PASSWORD).encode()).decode()
@@ -63,7 +63,7 @@ class Handler(dashboard.Handler):
                 if not 0<n<=2048:raise ValueError('Invalid request.')
                 b=json.loads(self.rfile.read(n))
                 if b.get('consent') is not True:raise ValueError('Explicit consent required for billed API calls and selected Notion excerpts.')
-                start_job(b.get('replace'));self.reply(202,{'ok':True})
+                start_job(b.get('replace'),engine=b.get('engine','research'));self.reply(202,{'ok':True})
             except (ValueError,TypeError,KeyError) as e:
                 allowed={'Already generating.','Invalid replacement.','Connect Notion first.','Connect OpenAI first.','Explicit consent required for billed API calls and selected Notion excerpts.'}
                 self.reply(400,{'error':str(e) if str(e) in allowed else 'Cannot start generation: invalid request.'})
@@ -89,23 +89,24 @@ class Handler(dashboard.Handler):
 JOB={'running':False,'message':'','error':''}
 def put(s,k,v):
     s['values'][k]=v;s['revs'][k]=s['revs'].get(k,0)+1
-def start_job(replace=None,automatic=False):
+def start_job(replace=None,automatic=False,engine='research'):
     with STATE_LOCK:
+        if engine not in ('research','legacy'):raise ValueError('Invalid engine.')
         if JOB['running']:raise ValueError('Already generating.')
         s=load();v=s['values'];old=v.get('curiosity.dailyFive') or {};day=datetime.now(planning.TZ).date().isoformat()
-        if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine') not in ('v3','v4') or old.get('day')!=day):raise ValueError('Invalid replacement.')
+        if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine') not in ('v3','v4','v5') or old.get('day')!=day):raise ValueError('Invalid replacement.')
         if not notion_local.TOKEN.exists():raise ValueError('Connect Notion first.')
         if not dashboard.intelligence.dispatch('status',{})['connected']:raise ValueError('Connect OpenAI first.')
         if automatic:
             config=v.get('curiosity.fiveConfig') or {}
-            if config.get('automatic') is not True or config.get('attemptDay')==day or old.get('day')==day:return
+            if config.get('digestConsent') is not True or config.get('cadence') not in ('weekly','twice') or datetime.now(planning.TZ).weekday() not in ([0] if config['cadence']=='weekly' else [0,3]) or config.get('attemptDay')==day or old.get('day')==day:return
             put(s,'curiosity.fiveConfig',{**config,'attemptDay':day});store(s)
         JOB.update(running=True,message='Reading Notion research',error='',report=None)
     def progress(msg):
         with STATE_LOCK:JOB['message']=msg
     def run():
         try:
-            rows=notion_local.rows();progress('Checking prior research references');refs=notion_local.reference_index(rows,day);result=recommendations.generate(rows,v,day,replace,progress,known_refs=refs)
+            rows=notion_local.rows();progress('Checking prior research references');refs=notion_local.reference_index(rows,day);result=(research_agent if engine=='research' else recommendations).generate(rows,v,day,replace,progress,known_refs=refs)
             with STATE_LOCK:JOB['report']=result.get('report')
             progress('Saving edition')
             result['time']=datetime.now(planning.TZ).strftime('%I:%M %p ET')
@@ -117,7 +118,11 @@ def start_job(replace=None,automatic=False):
                 if not result['shown']:
                     JOB.update(error=('; '.join(result['errors']) if result['errors'] else 'No candidate cleared the quality threshold')+'; existing edition preserved.',message='');return
                 history=latest['values'].get('curiosity.fiveHistory') or {}
-                if old.get('day') and old.get('picks') and old.get('day')!=day:history[old['day']]=old
+                if old.get('day') and old.get('picks') and replace is None:
+                    key=old['day']; suffix=1
+                    while key in history:
+                        key=old['day']+'#'+str(suffix).zfill(3);suffix+=1
+                    history[key]=old
                 history={k:history[k] for k in sorted(history,reverse=True)[:30]}
                 excluded=latest['values'].get('curiosity.fiveExcluded') or {}
                 for snap in (old,result):
@@ -128,7 +133,7 @@ def start_job(replace=None,automatic=False):
         except Exception as e:
             with STATE_LOCK:
                 stage=JOB['message']
-                JOB.update(error=f'{stage}: {recommendations.diagnostic(e)}; existing edition preserved.',message='')
+                JOB.update(error=f'{stage}: {research_agent.diagnostic(e)}; existing edition preserved.',message='')
         finally:
             with STATE_LOCK:JOB['running']=False
     threading.Thread(target=run,daemon=True).start()

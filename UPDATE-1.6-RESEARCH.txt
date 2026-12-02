@@ -1,0 +1,39 @@
+CURIOSITY DIGEST — 1.6 research preview
+
+Four files of code/tests plus this guide. Based on Phase 1B. No secrets.
+1. Export a fresh private backup via Settings before deployment.
+2. Upload all five files to the root of the existing GitHub repository and commit.
+3. Confirm Render Live, hard refresh, select Today. Keep cadence On demand.
+4. Generate research edition once. Explicit confirmation authorizes billed API use.
+   Requires current API project access to gpt-6.2-sol with high reasoning and hosted web_search.
+   Existing key is reused. Legacy test remains available (old model access required).
+5. Rate the selections and expand Generation report. Send ratings, article titles and report.
+   Do not enable automatic cadence until results are satisfactory.
+
+No automatic migration of old daily consent: new opt-in required for Monday or Monday/Thursday.
+Existing state keys are unchanged; old edition remains if no selection verifies. Prior editions
+are archived on successful whole-edition replacement, including same-day tests. Individual
+replacement remains limited to the current date. Research engine uses a separate web discovery
+call and independent abstract appraisal for each category. It checks exact PubMed ID and title,
+known references and prior ratings, and literal supporting excerpts. These are not full-text
+or independent human scientific review. The web-search step uses a small fixed set of public
+scientific themes for targeted categories; private Notion excerpts are used in the separate
+appraisal request only. Do not store patient information in the research context. Full dynamic
+knowledge indexing, non-PubMed primary sources, journal TOC browser, daily archive feature,
+durable job recovery and blinded test mode are not implemented in this preview.
+
+Budget: estimated $3 guardrail, 10 requests, up to 4 hosted tool calls per discovery response.
+Standard short-context rates assumed $2/$10 per million input/output tokens and $0.01 per
+web search call. Unknown usage is reserved; actual bills may differ, especially for search
+content, long context, or failed calls. This is not a hard provider cap. No live API calls made
+in development. Existing worker remains in-process; scheduled delivery requires service uptime.
+
+Official API references:
+https://developers.openai.com/api/docs/models/gpt-6.2-sol
+https://developers.openai.com/api/docs/guides/tools-web-search
+https://developers.openai.com/api/reference/resources/responses/methods/create
+https://developers.openai.com/api/docs/pricing
+
+Offline test: python -m unittest test_recommendations test_research_agent -v
+Rollback: revert this GitHub commit. Caution: the old version can resume daily automation
+if legacy automatic consent is still true; turn it off before rollback. Existing data is retained.
