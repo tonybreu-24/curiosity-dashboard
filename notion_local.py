@@ -19,7 +19,7 @@ def rows():
         if cursor:b['start_cursor']=cursor
         r=api('data_sources/'+DATA+'/query',b)
         for p in r['results']:
-            props=p['properties'];out.append({'id':p['id'],'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False) or (props.get('Status',{}).get('status') or {}).get('name')=='Done','link':props.get('Link',{}).get('url'),'status':(props.get('Status',{}).get('status') or {}).get('name'),'researched':(props.get('Last researched',{}).get('date') or {}).get('start'),'posted':(props.get('Date Posted',{}).get('date') or {}).get('start')})
+            props=p['properties'];out.append({'id':p['id'],'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False) or (props.get('Status',{}).get('status') or {}).get('name')=='Done','link':props.get('Link',{}).get('url'),'status':(props.get('Status',{}).get('status') or {}).get('name'),'researched':(props.get('Last researched',{}).get('date') or {}).get('start'),'posted':(props.get('Date Posted',{}).get('date') or {}).get('start'),'literature_update':plain(props,'Literature update'),'research_notes':props.get('Research Notes',{}).get('url'),'idea':plain(props,'Idea')})
         if not r.get('has_more'):return out
         cursor=r['next_cursor'];time.sleep(.35)
 def dispatch(action,b):
@@ -46,3 +46,23 @@ def dispatch(action,b):
     content='Literature update: '+title+'\n'+url+('\n'+note if note else '')
     api('blocks/'+pid+'/children',{'children':[{'object':'block','type':'paragraph','paragraph':{'rich_text':rt(content)}}]},'PATCH')
     return {'url':p['url']}
+
+# Bounded local-only reference scan; raw research block text never sent to the AI.
+def reference_index(rows,day):
+    import recommendations as rec
+    active,completed=rec.contexts(rows,day)
+    ids=list(dict.fromkeys(x['id'] for x in active[:4]+completed[:8]))
+    pmids=set();dois=set();checked=errors=0
+    for pid in ids:
+        try:
+            blocks=api('blocks/'+str(uuid.UUID(pid))+'/children?page_size=100').get('results',[])
+            for b in blocks:
+                data=b.get(b.get('type',''),{}); text=[]
+                for t in data.get('rich_text',[]):
+                    text.extend([t.get('plain_text',''),t.get('href') or ''])
+                text.append(data.get('url') or '')
+                p,d=rec.references(' '.join(str(x) for x in text));pmids.update(p);dois.update(d)
+            checked+=1
+        except Exception:errors+=1
+        time.sleep(.35)
+    return {'pmids':sorted(pmids),'dois':sorted(dois),'checked':checked,'errors':errors}

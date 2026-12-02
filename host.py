@@ -64,7 +64,9 @@ class Handler(dashboard.Handler):
                 b=json.loads(self.rfile.read(n))
                 if b.get('consent') is not True:raise ValueError('Explicit consent required for billed API calls and selected Notion excerpts.')
                 start_job(b.get('replace'));self.reply(202,{'ok':True})
-            except (ValueError,TypeError,KeyError):self.reply(400,{'error':'Cannot start generation. Check connection, current edition, or running job.'})
+            except (ValueError,TypeError,KeyError) as e:
+                allowed={'Already generating.','Invalid replacement.','Connect Notion first.','Connect OpenAI first.','Explicit consent required for billed API calls and selected Notion excerpts.'}
+                self.reply(400,{'error':str(e) if str(e) in allowed else 'Cannot start generation: invalid request.'})
             return
         if self.path not in {'/api/state/write','/api/state/import'}:return super().do_POST()
         try:
@@ -91,19 +93,20 @@ def start_job(replace=None,automatic=False):
     with STATE_LOCK:
         if JOB['running']:raise ValueError('Already generating.')
         s=load();v=s['values'];old=v.get('curiosity.dailyFive') or {};day=datetime.now(planning.TZ).date().isoformat()
-        if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine')!='v3' or old.get('day')!=day):raise ValueError('Invalid replacement.')
+        if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine') not in ('v3','v4') or old.get('day')!=day):raise ValueError('Invalid replacement.')
         if not notion_local.TOKEN.exists():raise ValueError('Connect Notion first.')
         if not dashboard.intelligence.dispatch('status',{})['connected']:raise ValueError('Connect OpenAI first.')
         if automatic:
             config=v.get('curiosity.fiveConfig') or {}
             if config.get('automatic') is not True or config.get('attemptDay')==day or old.get('day')==day:return
             put(s,'curiosity.fiveConfig',{**config,'attemptDay':day});store(s)
-        JOB.update(running=True,message='Reading Notion research',error='')
+        JOB.update(running=True,message='Reading Notion research',error='',report=None)
     def progress(msg):
         with STATE_LOCK:JOB['message']=msg
     def run():
         try:
-            rows=notion_local.rows();result=recommendations.generate(rows,v,day,replace,progress)
+            rows=notion_local.rows();progress('Checking prior research references');refs=notion_local.reference_index(rows,day);result=recommendations.generate(rows,v,day,replace,progress,known_refs=refs)
+            with STATE_LOCK:JOB['report']=result.get('report')
             progress('Saving edition')
             result['time']=datetime.now(planning.TZ).strftime('%I:%M %p ET')
             with STATE_LOCK:
