@@ -14,8 +14,8 @@ os.environ['CURIOSITY_ORIGIN']=ORIGIN;os.environ['CURIOSITY_DATA']=str(DATA)
 DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
 os.chmod(DATA,0o700)
 os.umask(0o077)
-import dashboard, planning, notion_local
-KEYS={'curiosity.saved','curiosity.seen','curiosity.readMeta','curiosity.feedback','curiosity.journals','curiosity.calendars','curiosity.dailyFive','curiosity.library','curiosity.libraryDate','curiosity.todoAdded'}
+import dashboard, planning, notion_local, recommendations
+KEYS={'curiosity.saved','curiosity.seen','curiosity.readMeta','curiosity.feedback','curiosity.journals','curiosity.calendars','curiosity.dailyFive','curiosity.library','curiosity.libraryDate','curiosity.todoAdded','curiosity.fiveConfig','curiosity.fiveRatings','curiosity.fiveHistory','curiosity.fiveExcluded'}
 STATE=DATA/'state.json'; STATE_LOCK=threading.RLock(); LIMIT=32*1024*1024
 EXPECTED='Basic '+base64.b64encode((USER+':'+PASSWORD).encode()).decode()
 def load():
@@ -46,6 +46,10 @@ class Handler(dashboard.Handler):
     def do_GET(self):
         if self.path=='/healthz':self.reply(200,{'ok':True});return
         if not self.authorized():return
+        if self.path=='/api/five/status':
+            with STATE_LOCK:
+                state=load();self.reply(200,{'job':dict(JOB),'edition':state['values'].get('curiosity.dailyFive'),'history':sorted(state['values'].get('curiosity.fiveHistory',{}),reverse=True),'revision':state['revs'].get('curiosity.dailyFive',0)})
+            return
         if self.path=='/api/state':
             with STATE_LOCK:self.reply(200,load())
             return
@@ -53,6 +57,15 @@ class Handler(dashboard.Handler):
     def do_POST(self):
         if not self.authorized():return
         if self.headers.get('Origin')!=ORIGIN or self.headers.get('Content-Type')!='application/json':self.reply(403,{'error':'Same-origin JSON required'});return
+        if self.path=='/api/five/generate':
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=2048:raise ValueError('Invalid request.')
+                b=json.loads(self.rfile.read(n))
+                if b.get('consent') is not True:raise ValueError('Explicit consent required for billed API calls and selected Notion excerpts.')
+                start_job(b.get('replace'));self.reply(202,{'ok':True})
+            except (ValueError,TypeError,KeyError):self.reply(400,{'error':'Cannot start generation. Check connection, current edition, or running job.'})
+            return
         if self.path not in {'/api/state/write','/api/state/import'}:return super().do_POST()
         try:
             n=int(self.headers.get('Content-Length','0'))
@@ -71,38 +84,53 @@ class Handler(dashboard.Handler):
         except (ValueError,KeyError,TypeError):self.reply(400,{'error':'Invalid or oversized state update'})
         except Exception:self.reply(500,{'error':'Storage unavailable'})
     def reply(self,*a,**kw):return super().reply(*a,**kw)
-SPECS=[
- '(randomized controlled trial[pt] OR practice guideline[pt] OR systematic review[pt]) AND (hospital OR inpatient OR acute care OR sepsis OR thrombosis OR heart failure OR pneumonia)',
- '(physiology OR homeostasis OR physiological adaptation OR dyspnea OR hypercapnia) AND humans[mh]',
- '(clinical ethics OR medical ethics OR decision making capacity OR surrogate decision making OR informed consent)',None,
- '(comparative physiology OR evolutionary biology OR neuroscience OR animal adaptation OR extreme environments) AND (journal article[pt])']
-def prepare():
-    now=datetime.now(planning.TZ);day=now.date().isoformat()
-    if (now.hour,now.minute)<(4,45):return
-    with STATE_LOCK:s=load()
-    v=s['values']; old=v.get('curiosity.dailyFive') or {}
-    # no automated writes on pristine account, allowing import before connecting
-    if not v or old.get('day')==day or not notion_local.TOKEN.exists():return
-    portfolio=notion_local.rows(); subs=v.get('curiosity.journals') or list(dashboard.JOURNALS)
-    jq=' OR '.join('"'+j+'"[jour]' for k,j in dashboard.JOURNALS.items() if k in subs)
-    q4='('+jq+') OR ('+' OR '.join('('+t+')' for t in dashboard.TOPICS.values())+')'
-    pools=[dashboard.papers(q or q4,7) for q in SPECS]
-    # warm the journal feed too; an error here should not block five
-    try:dashboard.papers(jq,7)
-    except Exception:pass
-    payload={'portfolio':portfolio,'seen':v.get('curiosity.seen',{}),'feedback':v.get('curiosity.feedback',{}),'pools':pools}
-    picks=json.loads(subprocess.run(['node',str(dashboard.ROOT/'select-five.js')],input=json.dumps(payload),text=True,capture_output=True,check=True,timeout=45).stdout)
-    next={'day':day,'time':now.strftime('%I:%M %p ET'),'errors':[],'picks':picks,'shown':[p['a']['id'] for p in picks if p['a']],'refreshNote':'Prepared automatically on server'}
+JOB={'running':False,'message':'','error':''}
+def put(s,k,v):
+    s['values'][k]=v;s['revs'][k]=s['revs'].get(k,0)+1
+def start_job(replace=None,automatic=False):
     with STATE_LOCK:
-        current=load()
-        if current['revs']!=s['revs']:return # retry, never overwrite new feedback or a manual selection
-        current['values']['curiosity.dailyFive']=next;current['revs']['curiosity.dailyFive']=current['revs'].get('curiosity.dailyFive',0)+1;store(current)
-    print('Daily Five prepared for '+day,flush=True)
+        if JOB['running']:raise ValueError('Already generating.')
+        s=load();v=s['values'];old=v.get('curiosity.dailyFive') or {};day=datetime.now(planning.TZ).date().isoformat()
+        if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine')!='v3' or old.get('day')!=day):raise ValueError('Invalid replacement.')
+        if not notion_local.TOKEN.exists():raise ValueError('Connect Notion first.')
+        if not dashboard.intelligence.dispatch('status',{})['connected']:raise ValueError('Connect OpenAI first.')
+        if automatic:
+            config=v.get('curiosity.fiveConfig') or {}
+            if config.get('automatic') is not True or config.get('attemptDay')==day or old.get('day')==day:return
+            put(s,'curiosity.fiveConfig',{**config,'attemptDay':day});store(s)
+        JOB.update(running=True,message='Reading Notion research',error='')
+    def progress(msg):
+        with STATE_LOCK:JOB['message']=msg
+    def run():
+        try:
+            rows=notion_local.rows();result=recommendations.generate(rows,v,day,replace,progress)
+            result['time']=datetime.now(planning.TZ).strftime('%I:%M %p ET')
+            with STATE_LOCK:
+                latest=load()
+                if latest['revs'].get('curiosity.dailyFive',0)!=s['revs'].get('curiosity.dailyFive',0):raise ValueError('Edition changed during generation; no overwrite.')
+                if replace is not None and not result['picks'][replace].get('a'):
+                    JOB.update(message='No stronger replacement found; retained existing article.');return
+                history=latest['values'].get('curiosity.fiveHistory') or {}
+                if old.get('day') and old.get('picks') and old.get('day')!=day:history[old['day']]=old
+                history={k:history[k] for k in sorted(history,reverse=True)[:30]}
+                excluded=latest['values'].get('curiosity.fiveExcluded') or {}
+                for snap in (old,result):
+                    for p in snap.get('picks',[]):
+                        if p and p.get('a'):excluded[p['a']['id']]=day
+                put(latest,'curiosity.fiveExcluded',excluded);put(latest,'curiosity.fiveHistory',history);put(latest,'curiosity.dailyFive',result);store(latest)
+                JOB.update(message='Edition ready')
+        except Exception as e:
+            with STATE_LOCK:JOB.update(error=str(e) if isinstance(e,ValueError) else 'Generation failed; existing edition preserved.',message='')
+        finally:
+            with STATE_LOCK:JOB['running']=False
+    threading.Thread(target=run,daemon=True).start()
 def worker():
     while True:
-        try:prepare()
-        except Exception:print('Daily Five preparation incomplete; will retry.',flush=True)
-        time.sleep(900)
+        now=datetime.now(planning.TZ)
+        if (now.hour,now.minute)>=(4,45):
+            try:start_job(automatic=True)
+            except Exception:pass
+        time.sleep(60)
 if __name__=='__main__':
     threading.Thread(target=worker,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','10000'))),Handler).serve_forever()

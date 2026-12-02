@@ -13,11 +13,13 @@ def get(endpoint,params):
     params={'tool':'curiosity_dashboard','db':'pubmed',**params}
     req=urllib.request.Request(BASE+endpoint+'?'+urllib.parse.urlencode(params),headers={'User-Agent':'CuriosityDashboard/0.4'})
     with urllib.request.urlopen(req,timeout=25) as f:return f.read()
-def papers(q,days):
-    key=(q,days)
+def papers(q,days,limit=100,publication=False):
+    key=(q,days,limit,publication)
     with LOCK:
         if key in CACHE and time.time()-CACHE[key][0]<900:return CACHE[key][1]
-        ids=json.loads(get('esearch.fcgi',{'term':q,'retmode':'json','sort':'pub date','retmax':100,'reldate':days,'datetype':'edat'}))['esearchresult']['idlist']
+        params={'term':q,'retmode':'json','sort':'pub date' if days else 'relevance','retmax':limit}
+        if days is not None:params.update(reldate=days,datetype='pdat' if publication else 'edat')
+        ids=json.loads(get('esearch.fcgi',params))['esearchresult']['idlist']
         if not ids:return []
         time.sleep(.4)
         root=ET.fromstring(get('efetch.fcgi',{'id':','.join(ids),'retmode':'xml'})); out=[]

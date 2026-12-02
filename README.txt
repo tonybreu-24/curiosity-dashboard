@@ -1,3 +1,5 @@
+FOR EXISTING HOSTED INSTALLATIONS: FOLLOW UPDATE-1.5.txt, NOT THE NEW-SERVICE SETUP BELOW.
+
 CURIOSITY DASHBOARD 1.5 — HOSTED EDITION
 This is a deployment package, not an already deployed website. Keep 1.4 as a local backup.
 
@@ -19,7 +21,7 @@ Notion: use your existing integration token in Settings. Todoist: use your exist
 Google Calendar: the old Desktop OAuth client has a loopback redirect and cannot authorize the hosted URL. In Google Cloud, create a Web application OAuth client, enable Calendar API, and register the exact redirect URI https://YOUR-RENDER-HOST/oauth/google. Follow Google's audience/verification requirements for your project (testing-mode tokens can expire after 7 days). Download the Web application JSON and upload only in private dashboard Settings > Connect Google Calendar. Authorize read-only access. Keep the local client for rollback; do not commit either client JSON. If Personal mode does not allow a web client, use an appropriately configured web OAuth project. Google configuration cannot be tested from this package.
 
 6. DAILY FIVE AND UPDATES
-Server checks every 15 minutes after 4:45 AM Eastern and generates a fresh rule-based Daily Five once daily, provided Notion is connected and there is saved state. It uses the same ranking algorithm as the browser, does not call paid AI, retries on failures and avoids overwriting concurrent edits. If you already generated picks that day, it leaves them intact. The ordinary journal feed is warmed in memory during generation; the rest of the feed is retrieved as needed. Daily Five is persisted across restarts. Calendar/tasks are fetched when you open the website; no overnight calendar/task snapshots are currently stored. No automatic Notion or Todoist writes occur during preparation. ReadCube remains a snapshot, not a continuous integration. Future code updates deploy from the private GitHub repository, but still need to be committed there.
+See UPDATE-1.5.txt for the new opt-in AI recommendation engine, migration-free update, and validation steps. The former rule-based Daily Five is no longer generated.
 
 7. VALIDATION / ROLLBACK
 Check that an unauthenticated visit prompts for password. Verify saved/read counts after import; connect and check Notion, Calendar and Todoist, and only create a task if you intend to. Verify the Daily Five rotation and next morning's automated timestamp. Keep the local 1.4 folder and backup until validated. The package is tested locally with simulated requests; real Render deployment, Google OAuth, provider credentials, live feeds and rendering on your devices still require validation. The persistent disk and credentials are NOT backed up by GitHub. Review Render's backups and keep your own private reading-data exports. To remove the hosted service, export reading data first, revoke tokens if appropriate, then delete the service/disk in Render.

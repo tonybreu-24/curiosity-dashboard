@@ -19,7 +19,7 @@ def rows():
         if cursor:b['start_cursor']=cursor
         r=api('data_sources/'+DATA+'/query',b)
         for p in r['results']:
-            props=p['properties'];out.append({'id':p['id'],'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False),'link':props.get('Link',{}).get('url')})
+            props=p['properties'];out.append({'id':p['id'],'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False) or (props.get('Status',{}).get('status') or {}).get('name')=='Done','link':props.get('Link',{}).get('url'),'status':(props.get('Status',{}).get('status') or {}).get('name'),'researched':(props.get('Last researched',{}).get('date') or {}).get('start'),'posted':(props.get('Date Posted',{}).get('date') or {}).get('start')})
         if not r.get('has_more'):return out
         cursor=r['next_cursor'];time.sleep(.35)
 def dispatch(action,b):
