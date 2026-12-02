@@ -104,12 +104,15 @@ def start_job(replace=None,automatic=False):
     def run():
         try:
             rows=notion_local.rows();result=recommendations.generate(rows,v,day,replace,progress)
+            progress('Saving edition')
             result['time']=datetime.now(planning.TZ).strftime('%I:%M %p ET')
             with STATE_LOCK:
                 latest=load()
                 if latest['revs'].get('curiosity.dailyFive',0)!=s['revs'].get('curiosity.dailyFive',0):raise ValueError('Edition changed during generation; no overwrite.')
                 if replace is not None and not result['picks'][replace].get('a'):
-                    JOB.update(message='No stronger replacement found; retained existing article.');return
+                    JOB.update(message='; '.join(result['errors']) or 'No stronger replacement found; retained existing article.');return
+                if not result['shown']:
+                    JOB.update(error=('; '.join(result['errors']) if result['errors'] else 'No candidate cleared the quality threshold')+'; existing edition preserved.',message='');return
                 history=latest['values'].get('curiosity.fiveHistory') or {}
                 if old.get('day') and old.get('picks') and old.get('day')!=day:history[old['day']]=old
                 history={k:history[k] for k in sorted(history,reverse=True)[:30]}
@@ -118,9 +121,11 @@ def start_job(replace=None,automatic=False):
                     for p in snap.get('picks',[]):
                         if p and p.get('a'):excluded[p['a']['id']]=day
                 put(latest,'curiosity.fiveExcluded',excluded);put(latest,'curiosity.fiveHistory',history);put(latest,'curiosity.dailyFive',result);store(latest)
-                JOB.update(message='Edition ready')
+                JOB.update(message=('Partial edition saved · '+ '; '.join(result['errors'])) if result['errors'] else 'Edition ready')
         except Exception as e:
-            with STATE_LOCK:JOB.update(error=str(e) if isinstance(e,ValueError) else 'Generation failed; existing edition preserved.',message='')
+            with STATE_LOCK:
+                stage=JOB['message']
+                JOB.update(error=f'{stage}: {recommendations.diagnostic(e)}; existing edition preserved.',message='')
         finally:
             with STATE_LOCK:JOB['running']=False
     threading.Thread(target=run,daemon=True).start()

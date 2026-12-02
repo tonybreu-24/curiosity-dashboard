@@ -1,5 +1,5 @@
 """Bounded, opt-in abstract-level scientific curation. No Notion writes."""
-import json, os, re, hashlib, random, urllib.request, urllib.error
+import json, os, re, hashlib, random, urllib.request, urllib.error, socket
 from pathlib import Path
 import dashboard, intelligence
 CAL=json.loads(Path(__file__).with_name('calibration.json').read_text())
@@ -50,32 +50,52 @@ def validate(result,candidates,notes,spec):
     related=[x for x in notes if x['id']==result.get('notion_id')]
     if spec[0] in ('Deepen Understanding','Revisit & Repurpose') and not related:return None
     return {'name':spec[0],'tone':spec[1],'a':a,'reason':result['why'][:700],'finding':result['finding'][:900],'aha':result['aha'][:700],'caveat':result['caveat'][:600],'evidence':evidence[:500],'score':round(score),'related':related[:1]}
+def diagnostic(e):
+    # Deliberately omit raw exception text and request URLs.
+    if isinstance(e, urllib.error.HTTPError):return f'HTTP {e.code}'
+    if isinstance(e, (TimeoutError, socket.timeout)):return 'request timed out'
+    if isinstance(e, urllib.error.URLError):return 'network connection failed'
+    if isinstance(e, json.JSONDecodeError):return 'invalid JSON response'
+    if isinstance(e, ValueError) and re.fullmatch(r'OpenAI HTTP \d+: [A-Za-z0-9_. /-]+\. Model: [A-Za-z0-9_.-]*\.',str(e)):return str(e)
+    if isinstance(e, ValueError) and str(e)=='AI response incomplete.':return str(e)
+    return type(e).__name__
+
 def generate(rows,values,day,replace=None,progress=lambda x:None):
     active,completed=contexts(rows,day); notes_by_id={x['id']:x for x in rows}; old=values.get('curiosity.dailyFive') or {}; history=values.get('curiosity.fiveHistory') or {}; ratings=values.get('curiosity.fiveRatings') or {}
     blocked=set(PILOT_IDS)|{k for k,v in values.get('curiosity.seen',{}).items() if v}|{k for k,v in values.get('curiosity.feedback',{}).items() if v.get('vote')==-1}|set(ratings)|set(values.get('curiosity.fiveExcluded',{}))
-    for snap in [old,*history.values()]:blocked.update(str(p['a']['id']) for p in snap.get('picks',[]) if p.get('a'))
+    for snap in [old,*history.values()]:blocked.update(str(p['a']['id']) for p in (snap or {}).get('picks',[]) if p and p.get('a'))
     indices=[replace] if replace is not None else list(range(5))
     picks=list(old.get('picks',[])) if replace is not None else [None]*5
     recent_ratings=[{'title':v.get('title','')[:200],'rating':v.get('rating'),'reasons':v.get('reasons',[]),'category':v.get('category','')} for v in list(ratings.values())[-25:]]
     progress('Planning targeted PubMed searches')
     plan=ai({'categories':[{'index':i,'name':SPECS[i][0],'criterion':SPECS[i][2]} for i in indices],'active':active,'completed':completed,'calibration':CAL,'feedback':recent_ratings},'Design specific PubMed searches, not general topic matching. For each requested category return one or two PubMed queries (<=350 characters each), plus notion_id for active/completed categories selected from supplied context. Search for phenomena and competing mechanisms; avoid pilot topics. Output {"plans":[{"index":0,"queries":["..."],"notion_id":""}]}. Use standard PubMed syntax. No external claims.')
+    errors=[]
     for i in indices:
         spec=SPECS[i]; progress('Evaluating '+spec[0]); note_options=active if i==1 else completed if i==2 else []
-        p=next((p for p in plan.get('plans',[]) if p.get('index')==i),{})
-        context=[x for x in note_options if x['id']==p.get('notion_id')]
+        stage='search planning'
         empty={'name':spec[0],'tone':spec[1],'a':None,'reason':'No verified candidate cleared the quality threshold.','related':[]}
-        if i in (1,2) and not context:picks[i]=empty;continue
-        queries=[q for q in p.get('queries',[])[:2] if isinstance(q,str) and 0<len(q)<=350]
-        candidates={}
-        for q in queries:
-            for a in dashboard.papers(q,30 if i==3 else None,limit=18,publication=i==3):
-                if eligible(a,blocked):candidates[a['id']]=a
-        candidates=list(candidates.values())[:24]
-        if not candidates:picks[i]=empty;continue
-        source=[{k:a[k] for k in ('id','title','journal','date','abstract','types')} for a in candidates]
-        for a in source:a['abstract']=a['abstract'][:6500]
-        r=ai({'category':spec[0],'criterion':spec[2],'weights':CAL['weights'],'calibration_lessons':CAL['lessons'],'pilot_examples':CAL['pilots'],'feedback':recent_ratings,'context':context,'articles':source},'Select at most one paper; prefer no selection to weak relevance. Evaluate actual study findings, conceptual novelty, teaching potential, explanatory power, and relevance. Exclude any pilot article, unsupported inference, or superficial association. For clinical practice prioritize credible consequential trials or syntheses; for repurpose identify actual change to prior finding; for deepen address the supplied active question. Report uncertainty. Evidence must be an exact contiguous quote of 25–350 characters from supplied abstract. Return {"id":"PMID or empty","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"...","notion_id":"..."}. Scores 0–5. Do not infer personal novelty as fact.')
-        valid=validate(r,candidates,[notes_by_id[x['id']] for x in context],spec)
-        picks[i]=valid or empty
-        if valid:blocked.add(valid['a']['id'])
-    return {'day':day,'engine':'v3','model':MODEL,'errors':[],'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'refreshNote':'AI-curated; abstract-level evidence'}
+        try:
+            p=next((p for p in plan.get('plans',[]) if p.get('index')==i),{})
+            context=[x for x in note_options if x['id']==p.get('notion_id')]
+            if i in (1,2) and not context:picks[i]=empty;continue
+            queries=[q for q in p.get('queries',[])[:2] if isinstance(q,str) and 0<len(q)<=350]
+            stage='PubMed retrieval'
+            candidates={}
+            for q in queries:
+                for a in dashboard.papers(q,30 if i==3 else None,limit=18,publication=i==3):
+                    if eligible(a,blocked):candidates[a['id']]=a
+            candidates=list(candidates.values())[:24]
+            if not candidates:picks[i]=empty;continue
+            source=[{k:a[k] for k in ('id','title','journal','date','abstract','types')} for a in candidates]
+            for a in source:a['abstract']=a['abstract'][:6500]
+            stage='OpenAI evaluation'
+            r=ai({'category':spec[0],'criterion':spec[2],'weights':CAL['weights'],'calibration_lessons':CAL['lessons'],'pilot_examples':CAL['pilots'],'feedback':recent_ratings,'context':context,'articles':source},'Select at most one paper; prefer no selection to weak relevance. Evaluate actual study findings, conceptual novelty, teaching potential, explanatory power, and relevance. Exclude any pilot article, unsupported inference, or superficial association. For clinical practice prioritize credible consequential trials or syntheses; for repurpose identify actual change to prior finding; for deepen address the supplied active question. Report uncertainty. Evidence must be an exact contiguous quote of 25–350 characters from supplied abstract. Return {"id":"PMID or empty","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"...","notion_id":"..."}. Scores 0–5. Do not infer personal novelty as fact.')
+            stage='evidence validation'
+            valid=validate(r,candidates,[notes_by_id[x['id']] for x in context],spec)
+            picks[i]=valid or empty
+            if valid:blocked.add(valid['a']['id'])
+        except Exception as e:
+            reason=f'{spec[0]} / {stage}: {diagnostic(e)}'
+            errors.append(reason)
+            picks[i]={**empty,'reason':'Category failed: '+reason}
+    return {'day':day,'engine':'v3','model':MODEL,'errors':errors,'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'refreshNote':'AI-curated; abstract-level evidence'}

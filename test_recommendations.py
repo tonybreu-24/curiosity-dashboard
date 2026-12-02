@@ -34,6 +34,19 @@ class Tests(unittest.TestCase):
             # Excluding all returned candidates results in empty slots, never invented substitutes.
             blocked={'curiosity.fiveExcluded':dict.fromkeys(out['shown'],'2026-12-01')}
             self.assertTrue(all(p['a'] is None for p in r.generate(rows,blocked,'2026-12-02')['picks']))
+    def test_partial_failure(self):
+        def ai(data,instructions):
+            if 'categories' in data:return {'plans':[{'index':0,'queries':['0']},{'index':4,'queries':['4']}]}
+            return result(data['articles'][0]['id'])
+        def papers(q,*args,**kwargs):
+            if q=='4':raise TimeoutError('private URL must not leak')
+            return [article()]
+        with patch.object(r,'ai',ai),patch.object(r.dashboard,'papers',papers):
+            out=r.generate([],{},'2026-12-01')
+        self.assertEqual(out['shown'],['123456'])
+        self.assertEqual(out['errors'],['Serendipity / PubMed retrieval: request timed out'])
+        self.assertIsNone(out['picks'][4]['a'])
+        self.assertNotIn('private URL',str(out))
     def test_legacy_storage(self):
         old={'values':{'curiosity.saved':{'123':article('123')},'curiosity.seen':{'123':True}},'revs':{'curiosity.saved':1}}
         host.store(old);new=host.load();host.put(new,'curiosity.fiveRatings',{});host.store(new);self.assertEqual(host.load()['values']['curiosity.saved'],old['values']['curiosity.saved']);self.assertEqual(host.load()['values']['curiosity.seen'],old['values']['curiosity.seen'])
