@@ -1,0 +1,38 @@
+CURIOSITY DIGEST 1.6.1 — staged research recovery
+
+Patch for the deployed 1.6 preview (Phase 1B base). No new dependencies.
+Back up private cloud storage before deploying. Upload all five files to the
+root of the existing GitHub repository. Dockerfile must have EXACTLY that name
+(no .txt extension). It includes research_agent.py in the COPY instruction.
+No environment variables or credentials should be changed. Keep On demand.
+
+FIRST LIVE TEST: after Render reports Live, hard-refresh the dashboard. Click
+"Test discovery (one category)", not Generate research edition. Confirm one
+paid discovery request. This performs web discovery and independent PubMed
+verification for New Discovery, saves the candidates/records, and does not
+appraise or overwrite the published edition. Expand Generation report and
+New Discovery. Send the counts, candidate statuses and error details.
+
+If results are promising, "Resume saved research" reuses saved candidate and
+verified publication records, and continues appraisal and remaining categories.
+It can incur additional paid calls. Each attempt has its own estimated $3
+application guardrail (NOT a guaranteed billing cap). Only resume on the same
+Eastern date and unchanged published edition revision. The checkpoint is on the
+configured private persistent data directory. A new full run or new discovery
+test replaces that checkpoint. Selected categories are reused; failed stages
+can be retried. Earlier 1.6 runs cannot be recovered retroactively. A crash
+between paid response and checkpoint write can still require a repeated call.
+Checkpoint is not included in the ordinary exported state backup.
+
+Verifier: PMID, DOI, normalized title and distinctive title terms via PubMed.
+Require corroborating title and unambiguous match; no fabricated replacements.
+Still requires PubMed abstract and legacy eligibility and evidence checks.
+Request input is a plain string with explicit JSON instruction; diagnostic
+classification does not expose raw error messages or private inputs. The exact
+cause of the earlier HTTP 400 is unconfirmed without live testing.
+
+Tests: python -m unittest test_recommendations test_research_agent (19 tests).
+The included metadata fixture test covers four prior pilot records and the
+known finger-wrinkling article, not all 15 pilots. Network retrieval mocked;
+no live API charges. Packaged startup was tested using the Dockerfile COPY
+list, not a full Docker build. Browser syntax checked; live UI/API not tested.

@@ -48,7 +48,10 @@ class Handler(dashboard.Handler):
         if not self.authorized():return
         if self.path=='/api/five/status':
             with STATE_LOCK:
-                state=load();self.reply(200,{'job':dict(JOB),'edition':state['values'].get('curiosity.dailyFive'),'history':sorted(state['values'].get('curiosity.fiveHistory',{}),reverse=True),'revision':state['revs'].get('curiosity.dailyFive',0)})
+                state=load();job=dict(JOB)
+                if not job.get('report') and can_resume(state):
+                    c=research_agent.read_checkpoint();job['report']={'categories':[v['report'] for v in c['categories'].values() if v.get('report')],'usage':c.get('usage',{})}
+                self.reply(200,{'job':job,'resumable':can_resume(state),'edition':state['values'].get('curiosity.dailyFive'),'history':sorted(state['values'].get('curiosity.fiveHistory',{}),reverse=True),'revision':state['revs'].get('curiosity.dailyFive',0)})
             return
         if self.path=='/api/state':
             with STATE_LOCK:self.reply(200,load())
@@ -63,9 +66,9 @@ class Handler(dashboard.Handler):
                 if not 0<n<=2048:raise ValueError('Invalid request.')
                 b=json.loads(self.rfile.read(n))
                 if b.get('consent') is not True:raise ValueError('Explicit consent required for billed API calls and selected Notion excerpts.')
-                start_job(b.get('replace'),engine=b.get('engine','research'));self.reply(202,{'ok':True})
+                start_job(b.get('replace'),engine=b.get('engine','research'),resume=b.get('resume') is True,preview=b.get('preview') is True);self.reply(202,{'ok':True})
             except (ValueError,TypeError,KeyError) as e:
-                allowed={'Already generating.','Invalid replacement.','Connect Notion first.','Connect OpenAI first.','Explicit consent required for billed API calls and selected Notion excerpts.'}
+                allowed={'No resumable research today.','Already generating.','Invalid replacement.','Connect Notion first.','Connect OpenAI first.','Explicit consent required for billed API calls and selected Notion excerpts.'}
                 self.reply(400,{'error':str(e) if str(e) in allowed else 'Cannot start generation: invalid request.'})
             return
         if self.path not in {'/api/state/write','/api/state/import'}:return super().do_POST()
@@ -89,25 +92,39 @@ class Handler(dashboard.Handler):
 JOB={'running':False,'message':'','error':''}
 def put(s,k,v):
     s['values'][k]=v;s['revs'][k]=s['revs'].get(k,0)+1
-def start_job(replace=None,automatic=False,engine='research'):
+def edition_marker(s):
+    return s['revs'].get('curiosity.dailyFive',0)
+def can_resume(s):
+    try:
+        c=research_agent.read_checkpoint()
+        return bool(c and c.get('version')==1 and c.get('day')==datetime.now(planning.TZ).date().isoformat() and c.get('edition_revision')==edition_marker(s) and len(c.get('picks',{}))<5 and any(x.get('candidates') for x in c.get('categories',{}).values()))
+    except Exception: return False
+
+def start_job(replace=None,automatic=False,engine='research',resume=False,preview=False):
     with STATE_LOCK:
         if engine not in ('research','legacy'):raise ValueError('Invalid engine.')
         if JOB['running']:raise ValueError('Already generating.')
         s=load();v=s['values'];old=v.get('curiosity.dailyFive') or {};day=datetime.now(planning.TZ).date().isoformat()
         if replace is not None and (type(replace) is not int or not 0<=replace<5 or old.get('engine') not in ('v3','v4','v5') or old.get('day')!=day):raise ValueError('Invalid replacement.')
+        if preview and (resume or replace is not None or engine!='research'):raise ValueError('Invalid preview.')
+        if resume and (replace is not None or engine!='research' or not can_resume(s)):raise ValueError('No resumable research today.')
         if not notion_local.TOKEN.exists():raise ValueError('Connect Notion first.')
         if not dashboard.intelligence.dispatch('status',{})['connected']:raise ValueError('Connect OpenAI first.')
         if automatic:
             config=v.get('curiosity.fiveConfig') or {}
             if config.get('digestConsent') is not True or config.get('cadence') not in ('weekly','twice') or datetime.now(planning.TZ).weekday() not in ([0] if config['cadence']=='weekly' else [0,3]) or config.get('attemptDay')==day or old.get('day')==day:return
             put(s,'curiosity.fiveConfig',{**config,'attemptDay':day});store(s)
+        prior_checkpoint=research_agent.read_checkpoint() if resume else None
         JOB.update(running=True,message='Reading Notion research',error='',report=None)
     def progress(msg):
         with STATE_LOCK:JOB['message']=msg
     def run():
         try:
-            rows=notion_local.rows();progress('Checking prior research references');refs=notion_local.reference_index(rows,day);result=(research_agent if engine=='research' else recommendations).generate(rows,v,day,replace,progress,known_refs=refs)
+            rows=notion_local.rows();progress('Checking prior research references');refs=notion_local.reference_index(rows,day);result=research_agent.generate(rows,v,day,replace,progress,known_refs=refs,resume=resume,checkpoint=replace is None,edition_revision=edition_marker(s),preview=preview) if engine=='research' else recommendations.generate(rows,v,day,replace,progress,known_refs=refs)
             with STATE_LOCK:JOB['report']=result.get('report')
+            if preview:
+                with STATE_LOCK:JOB.update(message='Discovery and verification test finished; existing edition preserved.',error='; '.join(result['errors']))
+                return
             progress('Saving edition')
             result['time']=datetime.now(planning.TZ).strftime('%I:%M %p ET')
             with STATE_LOCK:
@@ -117,8 +134,10 @@ def start_job(replace=None,automatic=False,engine='research'):
                     JOB.update(message='; '.join(result['errors']) or 'No stronger replacement found; retained existing article.');return
                 if not result['shown']:
                     JOB.update(error=('; '.join(result['errors']) if result['errors'] else 'No candidate cleared the quality threshold')+'; existing edition preserved.',message='');return
+                if resume and result['shown']==old.get('shown'):
+                    JOB.update(message='No additional qualifying articles; existing edition preserved.');return
                 history=latest['values'].get('curiosity.fiveHistory') or {}
-                if old.get('day') and old.get('picks') and replace is None:
+                if old.get('day') and old.get('picks') and replace is None and (not resume or not set(old.get('shown',[])).issubset({p['a']['id'] for p in (prior_checkpoint or {}).get('picks',{}).values()})):
                     key=old['day']; suffix=1
                     while key in history:
                         key=old['day']+'#'+str(suffix).zfill(3);suffix+=1
@@ -129,6 +148,10 @@ def start_job(replace=None,automatic=False,engine='research'):
                     for p in snap.get('picks',[]):
                         if p and p.get('a'):excluded[p['a']['id']]=day
                 put(latest,'curiosity.fiveExcluded',excluded);put(latest,'curiosity.fiveHistory',history);put(latest,'curiosity.dailyFive',result);store(latest)
+                if engine=='research' and replace is None:
+                    try:
+                        c=research_agent.read_checkpoint();c['edition_revision']=edition_marker(latest);research_agent.save_checkpoint(c)
+                    except Exception: pass  # edition already safely committed; resume disabled if revision differs
                 JOB.update(message=('Partial edition saved · '+ '; '.join(result['errors'])) if result['errors'] else 'Edition ready')
         except Exception as e:
             with STATE_LOCK:
