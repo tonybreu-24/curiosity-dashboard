@@ -60,7 +60,8 @@ def ai(data,instructions,budget=None):
     out=''.join(c.get('text','') for x in r.get('output',[]) if x.get('type')=='message' for c in x.get('content',[]) if c.get('type')=='output_text')
     return json.loads(out)
 def contexts(rows,day):
-    active=sorted([x for x in rows if not x.get('done') and x.get('status') in ('In progress','Prelim research')],key=lambda x:(x.get('status')=='In progress',x.get('researched') or ''),reverse=True)[:12]
+    explicit=[x for x in rows if x.get('active_research')]
+    active=sorted(explicit or [x for x in rows if not x.get('done') and x.get('status') in ('In progress','Prelim research')],key=lambda x:(x.get('status')=='In progress',x.get('researched') or ''),reverse=True)[:12]
     completed=[x for x in rows if x.get('done') and x.get('finding') and x.get('link')]
     rng=random.Random(day);rng.shuffle(completed)
     def compact(x):return {k:str(x.get(k) or '')[:800 if k=='finding' else 260] for k in ('id','title','finding','status','posted')}

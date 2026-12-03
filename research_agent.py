@@ -68,6 +68,30 @@ def known(rows,values,refs):
     blocked.update(str(x) for x in (refs or {}).get('pmids',[])); dois.update((refs or {}).get('dois',[]))
     return blocked,dois
 
+def doi_key(s):
+    return re.sub(r'^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)','',str(s or '').strip().lower()).rstrip('.,;')
+
+def known_titles(values,refs):
+    records=[]
+    for k in ('curiosity.saved','curiosity.readMeta','curiosity.fiveRatings'):
+        records.extend((values.get(k) or {}).values())
+    for snap in [values.get('curiosity.dailyFive') or {},*(values.get('curiosity.fiveHistory') or {}).values()]:
+        records.extend(p['a'] for p in snap.get('picks',[]) if p and p.get('a'))
+    return {title_key(a.get('title','')) for a in records if isinstance(a,dict) and len(title_key(a.get('title','')))>=35} | {title_key(t) for t in (refs or {}).get('titles',[]) if len(title_key(t))>=35}, {doi_key(a.get('doi')) for a in records if isinstance(a,dict) and a.get('doi')}
+
+def feedback_context(values):
+    out=[]
+    for a in list((values.get('curiosity.fiveRatings') or {}).values())[-30:]:
+        if not isinstance(a,dict): continue
+        reasons=a.get('reasons') or []
+        out.append({'title':str(a.get('title',''))[:300],'category':a.get('category'),'interest_rating':a.get('rating'),'novelty':'conflicting' if 'Already knew this' in reasons and 'New to me' in reasons else 'known' if 'Already knew this' in reasons else 'new' if 'New to me' in reasons else 'unknown','aha':'Genuine AHA' in reasons,'reasons':reasons,'comment':str(a.get('note',''))[:1000]})
+    return out
+
+def personalization_rejection(c,i):
+    if i in (0,4) and c.get('familiarity')!='potentially new': return 'personal novelty not established'
+    if i in (1,2) and (c.get('familiarity')=='likely familiar' or not isinstance(c.get('incremental_insight'),str) or not c['incremental_insight'].strip()): return 'no distinct incremental insight'
+    return None
+
 def related_context(rows,article):
     terms=legacy.title_terms(article.get('title','')+' '+article.get('abstract',''))
     def score(r):
@@ -129,6 +153,7 @@ def resolve(c):
 
 def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None,resume=False,checkpoint=False,edition_revision=None,preview=False):
     active,done=legacy.contexts(rows,day); byid={r['id']:r for r in rows}; blocked,dois=known(rows,values,known_refs)
+    titles, extra_dois=known_titles(values,known_refs); dois={doi_key(d) for d in dois}|extra_dois
     old=values.get('curiosity.dailyFive') or {}; picks=list(old.get('picks',[])) if replace is not None else [None]*5
     budget=Budget(); reports=[]; errors=[]
     state=read_checkpoint() if resume else {'version':1,'day':day,'categories':{},'picks':{},'edition_revision':edition_revision}
@@ -173,7 +198,8 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
                     if a['id'] in blocked or any(x['id']==a['id'] for x in verified): fail('known or duplicate PMID'); continue
                     if not a.get('abstract'): fail('missing abstract'); continue
                     if not legacy.eligible(a,blocked): fail('ineligible publication type or record'); continue
-                    if str(a.get('doi') or '').lower() in dois: fail('known DOI'); continue
+                    if doi_key(a.get('doi')) in dois: fail('known DOI'); continue
+                    if title_key(a['title']) in titles: fail('known normalized title'); continue
                     if any(legacy.similarity(a['title'],t)>=.8 for t in legacy.PILOT_TITLE_CLUES): fail('prior pilot title'); continue
                     verified.append(a); item['status']='verified'
                 except Exception as e:
@@ -187,15 +213,18 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
             for a in verified:
                 for x in related_context(rows,a): notes[x['id']]={k:str(x.get(k) or '')[:1000] for k in ('id','title','finding','status','posted')}
             # Private research excerpts are used only in this non-web-search appraisal call.
-            data={'category':name,'criterion':criterion,'articles':[{k:a.get(k) for k in ('id','title','journal','date','abstract','types','doi')} for a in verified],'context':list(notes.values()),'allowed_target_ids':[x['id'] for x in context],'feedback':[{k:str(x.get(k,''))[:300] for k in ('title','rating','reasons','note')} for x in list((values.get('curiosity.fiveRatings') or {}).values())[-20:] if isinstance(x,dict)],'calibration':legacy.CAL}
+            data={'category':name,'criterion':criterion,'articles':[{k:a.get(k) for k in ('id','title','journal','date','abstract','types','doi')} for a in verified],'context':list(notes.values()),'allowed_target_ids':[x['id'] for x in context], 'known_concepts':[{'title':p['a']['title'],'finding':p.get('finding',''),'aha':p.get('aha','')} for snap in [old,*(values.get('curiosity.fiveHistory') or {}).values()] for p in snap.get('picks',[]) if p and p.get('a') and 'Already knew this' in ((values.get('curiosity.fiveRatings') or {}).get(p['a']['id'],{}).get('reasons') or [])][:30],'feedback':feedback_context(values),'calibration':legacy.CAL}
             report['appraisal_attempted']=len(verified)
-            r=request(data,'Independently assess the actual supplied abstracts, not discovery-stage claims. Rank up to four candidates with {"ranked":[{"id":"PMID","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"literal 25–350 character abstract excerpt","notion_id":"...","familiarity":"potentially new|likely familiar|unknown"}]}. Scores 0–5. Explicitly distinguish observed results and speculative explanations. Reject known concepts for discovery and serendipity. Deepen and Revisit must cite an allowed target ID and explain the concrete advance. Reject if evidence does not support the claim. No quota.',budget)
+            r=request(data,'Independently assess the actual supplied abstracts, not discovery-stage claims. Rank up to four candidates with {"ranked":[{"id":"PMID","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"literal 25–350 character abstract excerpt","notion_id":"...","incremental_insight":"...","familiarity":"potentially new|likely familiar|unknown"}]}. Scores 0–5. Explicitly distinguish observed results and speculative explanations. Reject known concepts for discovery and serendipity. Use feedback interest separately from novelty; a familiar 5/5 is a positive interest signal but not a discovery. Missing novelty feedback is unknown. For Deepen and Revisit include incremental_insight specifying what is new relative to the supplied notes, not just a relevant topic. Practice Changing prioritize general inpatient internal medicine decisions over specialist procedures; Serendipity favor explanatory power and meaningful human connections without requiring them. Deepen and Revisit must cite an allowed target ID and explain the concrete advance. Reject if evidence does not support the claim. No quota.',budget)
             report['evaluated']=len(verified)
             ranked=r.get('ranked',[]) if isinstance(r,dict) else []; valid=[]
             for c in ranked[:4] if isinstance(ranked,list) else []:
+                if isinstance(c,dict):
+                    reason=personalization_rejection(c,i)
+                    if reason: reject(reason); continue
                 v=legacy.validate(c,verified,[byid[x['id']] for x in context if x['id'] in byid],legacy.SPECS[i],report['rejections'])
                 if v: valid.append(v)
-            report['ranked']=len(ranked) if isinstance(ranked,list) else 0
+            report['ranked']=len(valid)
             if valid:
                 p=max(valid,key=lambda v:v['score']); picks[i]=p; blocked.add(p['a']['id']); report.update(status='selected',selected=p['a']['id']); state['picks'][str(i)]=p
                 if checkpoint: save_checkpoint(state)
@@ -205,4 +234,4 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
             state['usage']=budget.report()
             if checkpoint: save_checkpoint(state)
             errors.extend(name+' / '+e for e in report['errors'])
-    return {'day':day,'engine':'v5','model':MODEL,'errors':errors,'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'report':{'categories':reports,'usage':budget.report(),'notion_rows':len(rows),'note_refs_checked':(known_refs or {}).get('checked',0),'note_ref_errors':(known_refs or {}).get('errors',0)},'refreshNote':'Curiosity Digest 1.6.1 · research agent · abstract-level verification'}
+    return {'day':day,'engine':'v5','model':MODEL,'errors':errors,'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'report':{'categories':reports,'usage':budget.report(),'notion_rows':len(rows),'note_refs_checked':(known_refs or {}).get('checked',0),'note_ref_errors':(known_refs or {}).get('errors',0),'note_ref_cached':(known_refs or {}).get('cached_pages',0),'note_ref_total':(known_refs or {}).get('total_pages',0)},'refreshNote':'Curiosity Digest 1.6.4 · research agent · abstract-level verification'}

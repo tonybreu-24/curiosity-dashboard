@@ -1,4 +1,4 @@
-import json, os, urllib.request, urllib.error, uuid, re, time
+import json, os, urllib.request, urllib.error, urllib.parse, uuid, re, time, tempfile
 from pathlib import Path
 DATA='134dd2d1-3880-4513-8ad4-dfd07171ba19'
 TOKEN=Path(os.environ['CURIOSITY_DATA'])/'.curiosity-notion-token'
@@ -19,7 +19,7 @@ def rows():
         if cursor:b['start_cursor']=cursor
         r=api('data_sources/'+DATA+'/query',b)
         for p in r['results']:
-            props=p['properties'];out.append({'id':p['id'],'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False) or (props.get('Status',{}).get('status') or {}).get('name')=='Done','link':props.get('Link',{}).get('url'),'status':(props.get('Status',{}).get('status') or {}).get('name'),'researched':(props.get('Last researched',{}).get('date') or {}).get('start'),'posted':(props.get('Date Posted',{}).get('date') or {}).get('start'),'literature_update':plain(props,'Literature update'),'research_notes':props.get('Research Notes',{}).get('url'),'idea':plain(props,'Idea'),'active_research':props.get('Active Research',{}).get('checkbox',False),'published_excerpt':plain(props,'Published excerpt'),'excerpt_source':props.get('Excerpt source',{}).get('url')})
+            props=p['properties'];out.append({'id':p['id'],'last_edited_time':p.get('last_edited_time'),'url':p['url'],'title':plain(props,'Page'),'finding':plain(props,'Key finding'),'done':props.get('Done',{}).get('checkbox',False) or (props.get('Status',{}).get('status') or {}).get('name')=='Done','link':props.get('Link',{}).get('url'),'status':(props.get('Status',{}).get('status') or {}).get('name'),'researched':(props.get('Last researched',{}).get('date') or {}).get('start'),'posted':(props.get('Date Posted',{}).get('date') or {}).get('start'),'literature_update':plain(props,'Literature update'),'research_notes':props.get('Research Notes',{}).get('url'),'idea':plain(props,'Idea'),'active_research':props.get('Active Research',{}).get('checkbox',False),'published_excerpt':plain(props,'Published excerpt'),'excerpt_source':props.get('Excerpt source',{}).get('url')})
         if not r.get('has_more'):return out
         cursor=r['next_cursor'];time.sleep(.35)
 def dispatch(action,b):
@@ -50,19 +50,42 @@ def dispatch(action,b):
 # Bounded local-only reference scan; raw research block text never sent to the AI.
 def reference_index(rows,day):
     import recommendations as rec
-    active,completed=rec.contexts(rows,day)
-    ids=list(dict.fromkeys(x['id'] for x in active[:4]+completed[:8]))
-    pmids=set();dois=set();checked=errors=0
-    for pid in ids:
+    path=TOKEN.parent/'research-reference-index-v2.json'
+    try: cache=json.loads(path.read_text())
+    except (OSError,ValueError): cache={}
+    live={r['id']:r for r in rows}; cache={k:v for k,v in cache.items() if k in live}
+    def stale(r):
+        entry=cache.get(r['id'],{})
+        return not entry or entry.get('edited')!=r.get('last_edited_time') or time.time()-entry.get('scanned',0)>7*86400
+    pending=sorted((r for r in rows if stale(r)),key=lambda r:(r['id'] in cache,not r.get('active_research'),not r.get('done')))
+    checked=errors=0; requests=0
+    for r in pending[:40]:
+        if requests>=80: break
         try:
-            blocks=api('blocks/'+str(uuid.UUID(pid))+'/children?page_size=100').get('results',[])
-            for b in blocks:
-                data=b.get(b.get('type',''),{}); text=[]
-                for t in data.get('rich_text',[]):
-                    text.extend([t.get('plain_text',''),t.get('href') or ''])
-                text.append(data.get('url') or '')
-                p,d=rec.references(' '.join(str(x) for x in text));pmids.update(p);dois.update(d)
-            checked+=1
-        except Exception:errors+=1
-        time.sleep(.35)
-    return {'pmids':sorted(pmids),'dois':sorted(dois),'checked':checked,'errors':errors}
+            queue=[str(uuid.UUID(r['id']))]; pmids=set(); dois=set(); titles=set()
+            while queue:
+                bid=queue.pop(); cursor=None
+                while True:
+                    if requests>=80: raise RuntimeError('scan limit')
+                    requests+=1; time.sleep(.35)
+                    data=api('blocks/'+bid+'/children?page_size=100'+('&start_cursor='+urllib.parse.quote(cursor) if cursor else ''))
+                    for b in data.get('results',[]):
+                        typ=b.get('type'); d=b.get(typ,{})
+                        parts=d.get('rich_text',[]); plain=''.join(t.get('plain_text','') for t in parts)
+                        text=' '.join([plain,str(d.get('url') or ''),*(str(t.get('href') or '') for t in parts)])
+                        p,ds=rec.references(text); pmids.update(p); dois.update(ds)
+                        if p or ds:
+                            for line in plain.splitlines():
+                                if line.lower().startswith('title:'): titles.add(line[6:].strip())
+                        if b.get('has_children') and typ not in ('child_page','child_database'): queue.append(b['id'])
+                    if not data.get('has_more'): break
+                    cursor=data['next_cursor']
+            cache[r['id']]={'edited':r.get('last_edited_time'),'scanned':time.time(),'pmids':sorted(pmids),'dois':sorted(dois),'titles':sorted(titles)}; checked+=1
+        except Exception: errors+=1
+    fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='reference-')
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(cache,f)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    return {**{k:sorted({x for v in cache.values() for x in v.get(k,[])}) for k in ('pmids','dois','titles')},'checked':checked,'errors':errors,'cached_pages':len(cache),'total_pages':len(rows)}
