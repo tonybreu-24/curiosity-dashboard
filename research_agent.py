@@ -88,9 +88,23 @@ def feedback_context(values):
     return out
 
 def personalization_rejection(c,i):
-    if i in (0,4) and c.get('familiarity')!='potentially new': return 'personal novelty not established'
-    if i in (1,2) and (c.get('familiarity')=='likely familiar' or not isinstance(c.get('incremental_insight'),str) or not c['incremental_insight'].strip()): return 'no distinct incremental insight'
+    if i in (1,2) and (not isinstance(c.get('incremental_insight'),str) or not c['incremental_insight'].strip()): return 'no distinct incremental insight'
     return None
+
+def appraise_candidates(ranked, verified, notes, i, rejections):
+    valid=[]; outcomes={}; by_id={}
+    for c in ranked if isinstance(ranked,list) else []:
+        if isinstance(c,dict): by_id.setdefault(str(c.get('id')),c)
+    for a in verified:
+        aid=a['id']; c=by_id.get(aid); local={}
+        reason='not returned by appraisal' if c is None else personalization_rejection(c,i)
+        if not reason:
+            v=legacy.validate(c,[a],notes,legacy.SPECS[i],local,graded_novelty=True)
+            if v:
+                valid.append(v); outcomes[aid]='qualified, not selected'; continue
+            reason=next(iter(local),'invalid appraisal')
+        outcomes[aid]=reason; rejections[reason]=rejections.get(reason,0)+1
+    return valid,outcomes
 
 def related_context(rows,article):
     terms=legacy.title_terms(article.get('title','')+' '+article.get('abstract',''))
@@ -173,9 +187,9 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
             progress(name+' · exploratory web research')
             # Public-only discovery input: omit raw notes and personal identifiers; targeted topics represented by titles only.
             # Do not pass private titles into web tool; use fixed public science themes and select connection during appraisal.
-            public={'category':name,'criterion':criterion,'date':day,'themes':['unexpected functions','physiological paradoxes','hidden mechanisms','resilience','historical discoveries','clinical counterintuition'],'avoid':legacy.PILOT_TITLE_CLUES,'targeted_public_themes': ['air hunger hypoxia hypercapnia','ventilatory adaptation','anemia oxygen delivery'] if i==1 else ['fever host defense','iron physiology','gastric mucosal protection','renal electrolyte physiology','heart failure fluid retention'] if i==2 else []}
+            public={'category':name,'criterion':criterion,'date':day,'themes':['unexpected functions','physiological paradoxes','hidden mechanisms','resilience','historical discoveries','clinical counterintuition'],'avoid':legacy.PILOT_TITLE_CLUES,'clinical_scope': ['general ward medicine','common inpatient diagnoses','diagnostic testing','medication initiation and deprescribing','discharge and ward practices'] if i==3 else [],'targeted_public_themes': ['air hunger hypoxia hypercapnia','ventilatory adaptation','anemia oxygen delivery'] if i==1 else ['fever host defense','iron physiology','gastric mucosal protection','renal electrolyte physiology','heart failure fluid retention'] if i==2 else []}
             if not slot.get('candidates'):
-                r=request(public,'Act as an exploratory medical science researcher. Search beyond PubMed, follow promising leads to primary publications, compare alternative phenomena. Seek a teaching-worthy surprise, not keyword similarity. Practice Changing: prefer last 90 days; other categories may be historical. Return {"candidates":[{"pmid":"digits if known","doi":"DOI if known","title":"exact article title","insight":"why surprising"}]} with up to six ranked real PubMed-indexed papers. Use web search to confirm identity. No quota.',budget,True)
+                r=request(public,'Act as an exploratory medical science researcher. Search beyond PubMed, follow promising leads to primary publications, compare alternative phenomena. Seek a teaching-worthy surprise, not keyword similarity. Practice Changing: prefer last 90 days and general ward decisions; diversify beyond ICU and procedures; other categories may be historical. Return {"candidates":[{"pmid":"digits if known","doi":"DOI if known","title":"exact article title","insight":"why surprising"}]} with up to six ranked real PubMed-indexed papers. Use web search to confirm identity. No quota.',budget,True)
                 raw=r.get('candidates',[]) if isinstance(r,dict) else []
                 slot['candidates']=[candidate_record(c) for c in raw[:6] if isinstance(c,dict)] if isinstance(raw,list) else []
                 if checkpoint: save_checkpoint(state)
@@ -215,18 +229,17 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
             # Private research excerpts are used only in this non-web-search appraisal call.
             data={'category':name,'criterion':criterion,'articles':[{k:a.get(k) for k in ('id','title','journal','date','abstract','types','doi')} for a in verified],'context':list(notes.values()),'allowed_target_ids':[x['id'] for x in context], 'known_concepts':[{'title':p['a']['title'],'finding':p.get('finding',''),'aha':p.get('aha','')} for snap in [old,*(values.get('curiosity.fiveHistory') or {}).values()] for p in snap.get('picks',[]) if p and p.get('a') and 'Already knew this' in ((values.get('curiosity.fiveRatings') or {}).get(p['a']['id'],{}).get('reasons') or [])][:30],'feedback':feedback_context(values),'calibration':legacy.CAL}
             report['appraisal_attempted']=len(verified)
-            r=request(data,'Independently assess the actual supplied abstracts, not discovery-stage claims. Rank up to four candidates with {"ranked":[{"id":"PMID","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"literal 25–350 character abstract excerpt","notion_id":"...","incremental_insight":"...","familiarity":"potentially new|likely familiar|unknown"}]}. Scores 0–5. Explicitly distinguish observed results and speculative explanations. Reject known concepts for discovery and serendipity. Use feedback interest separately from novelty; a familiar 5/5 is a positive interest signal but not a discovery. Missing novelty feedback is unknown. For Deepen and Revisit include incremental_insight specifying what is new relative to the supplied notes, not just a relevant topic. Practice Changing prioritize general inpatient internal medicine decisions over specialist procedures; Serendipity favor explanatory power and meaningful human connections without requiring them. Deepen and Revisit must cite an allowed target ID and explain the concrete advance. Reject if evidence does not support the claim. No quota.',budget)
+            r=request(data,'Independently assess the actual supplied abstracts, not discovery-stage claims. Assess every supplied candidate (up to six), including those that fail, with {"ranked":[{"id":"PMID","passes":true,"scores":{"aha":0,"novelty":0,"explanation":0,"education":0,"relevance":0},"finding":"...","aha":"...","why":"...","caveat":"...","evidence":"literal 25–350 character abstract excerpt","notion_id":"...","incremental_insight":"...","familiarity":"potentially new|likely familiar|unknown"}]}. Scores 0–5. Explicitly distinguish observed results and speculative explanations. For discovery and serendipity, do not reject solely for conceptual familiarity. Unknown familiarity is neutral (novelty 2.5/5); likely familiar is a ranking penalty, not a veto. Use novelty 0 for documented familiar concepts and 1 for suspected familiarity. Favor physiological paradoxes, unexpected functions and extraordinary adaptations. Use feedback interest separately from novelty; a familiar 5/5 is a positive interest signal but not a discovery. Missing novelty feedback is unknown. For Deepen and Revisit include incremental_insight specifying what is new relative to the supplied notes, not just a relevant topic. Practice Changing prioritize general inpatient internal medicine decisions over specialist procedures; Serendipity favor explanatory power and meaningful human connections without requiring them. Deepen and Revisit must cite an allowed target ID and explain the concrete advance. Reject if evidence does not support the claim. No quota.',budget)
             report['evaluated']=len(verified)
             ranked=r.get('ranked',[]) if isinstance(r,dict) else []; valid=[]
-            for c in ranked[:4] if isinstance(ranked,list) else []:
-                if isinstance(c,dict):
-                    reason=personalization_rejection(c,i)
-                    if reason: reject(reason); continue
-                v=legacy.validate(c,verified,[byid[x['id']] for x in context if x['id'] in byid],legacy.SPECS[i],report['rejections'])
-                if v: valid.append(v)
+            valid, outcomes = appraise_candidates(ranked,verified,[byid[x['id']] for x in context if x['id'] in byid],i,report['rejections'])
+            for item in report['candidates']:
+                if item['status']=='verified': item['status']='verified · '+outcomes[item['resolved_pmid']]
             report['ranked']=len(valid)
             if valid:
                 p=max(valid,key=lambda v:v['score']); picks[i]=p; blocked.add(p['a']['id']); report.update(status='selected',selected=p['a']['id']); state['picks'][str(i)]=p
+                for item in report['candidates']:
+                    if item.get('resolved_pmid')==p['a']['id']: item['status']='verified · selected'
                 if checkpoint: save_checkpoint(state)
         except Exception as e: report['errors'].append(diagnostic(e)); report['status']='incomplete'
         finally:
@@ -234,4 +247,4 @@ def generate(rows,values,day,replace=None,progress=lambda x:None,known_refs=None
             state['usage']=budget.report()
             if checkpoint: save_checkpoint(state)
             errors.extend(name+' / '+e for e in report['errors'])
-    return {'day':day,'engine':'v5','model':MODEL,'errors':errors,'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'report':{'categories':reports,'usage':budget.report(),'notion_rows':len(rows),'note_refs_checked':(known_refs or {}).get('checked',0),'note_ref_errors':(known_refs or {}).get('errors',0),'note_ref_cached':(known_refs or {}).get('cached_pages',0),'note_ref_total':(known_refs or {}).get('total_pages',0)},'refreshNote':'Curiosity Digest 1.6.4 · research agent · abstract-level verification'}
+    return {'day':day,'engine':'v5','model':MODEL,'errors':errors,'picks':picks,'shown':[p['a']['id'] for p in picks if p and p.get('a')],'report':{'categories':reports,'usage':budget.report(),'notion_rows':len(rows),'note_refs_checked':(known_refs or {}).get('checked',0),'note_ref_errors':(known_refs or {}).get('errors',0),'note_ref_cached':(known_refs or {}).get('cached_pages',0),'note_ref_total':(known_refs or {}).get('total_pages',0)},'refreshNote':'Curiosity Digest 1.6.5 · research agent · abstract-level verification'}

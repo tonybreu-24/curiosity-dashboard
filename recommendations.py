@@ -69,7 +69,7 @@ def contexts(rows,day):
 def eligible(a,blocked):
     return bool(re.fullmatch(r'\d{1,12}',str(a.get('id',''))) and a['id'] not in blocked and a.get('abstract') and not any(re.search(r'retract|editorial|comment|erratum',t,re.I) for t in a.get('types',[])))
 def norm(s):return ' '.join(str(s).lower().split())
-def validate(result,candidates,notes,spec,report=None):
+def validate(result,candidates,notes,spec,report=None,graded_novelty=False):
     def reject(reason):
         if report is not None:report[reason]=report.get(reason,0)+1
         return None
@@ -78,6 +78,11 @@ def validate(result,candidates,notes,spec,report=None):
     if not a:return reject('unknown candidate ID')
     scores=result.get('scores',{});w=CAL['weights']
     if not isinstance(scores,dict) or any(type(scores.get(k)) not in (int,float) or not 0<=scores[k]<=5 for k in w):return reject('invalid scores')
+    if graded_novelty and spec[0] in ('New Discovery','Serendipity'):
+        scores=dict(scores)
+        if result.get('familiarity') not in ('potentially new','likely familiar'): scores['novelty']=2.5
+        elif result.get('familiarity')=='likely familiar': scores['novelty']=min(scores['novelty'],1)
+        w={'aha':30,'novelty':15,'explanation':20,'education':15,'relevance':20}
     score=sum(w[k]*scores[k]/5 for k in w)
     if result.get('passes') is not True:return reject('category requirements not met')
     if score<THRESHOLDS[SPECS.index(spec)]:return reject('below score threshold')
@@ -86,7 +91,7 @@ def validate(result,candidates,notes,spec,report=None):
     if any(not isinstance(result.get(k),str) or not result[k].strip() for k in ('finding','aha','why','caveat')):return reject('missing explanation')
     related=[x for x in notes if x['id']==result.get('notion_id')]
     if spec[0] in ('Deepen Understanding','Revisit & Repurpose') and not related:return reject('missing prior-work connection')
-    if spec[0] in ('New Discovery','Serendipity') and result.get('familiarity')=='likely familiar':return reject('likely familiar concept')
+    if not graded_novelty and spec[0] in ('New Discovery','Serendipity') and result.get('familiarity')=='likely familiar':return reject('likely familiar concept')
     return {'name':spec[0],'tone':spec[1],'a':a,'reason':result['why'][:700],'finding':result['finding'][:900],'aha':result['aha'][:700],'caveat':result['caveat'][:600],'evidence':evidence[:500],'score':round(score),'related':related[:1],'familiarity':result.get('familiarity') if result.get('familiarity') in ('likely familiar','potentially new','unknown') else 'unknown'}
 def diagnostic(e):
     # Deliberately omit raw exception text and request URLs.
