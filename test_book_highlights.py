@@ -10,6 +10,19 @@ class Tests(unittest.TestCase):
     def test_extract(self):
         x=extract_highlight(p('a'),block());self.assertEqual(x['text'],'A verified highlight.');self.assertEqual(x['location'],'Location 12');self.assertEqual(x['reading_url'],'https://www.notion.so/history')
         self.assertIsNone(extract_highlight(p('a'),{'type':'paragraph','paragraph':{'rich_text':[run('Personal note')]}}))
+    def test_marker_variants(self):
+        for runs in ([run('A quote. (Location 575)')],
+                     [run('A quote. ('),run('Location '),run('575', 'https://readwise.io/to_kindle?location=575'),run(')')],
+                     [run('A quote. (Page 12)', 'https://read.amazon.com/notebook')]):
+            b=block(); b['paragraph']['rich_text']=runs
+            x=extract_highlight(p('a'),b)
+            self.assertEqual(x['text'],'A quote.')
+            self.assertTrue(x['source_url'].startswith('https://'))
+        b=block(); b['paragraph']['rich_text']=[run('A note with no source marker.')]
+        self.assertIsNone(extract_highlight(p('a'),b))
+    def test_empty_sync_diagnostics(self):
+        svc=BookHighlights(lambda *args: {'results':[], 'has_more':False})
+        self.assertEqual(svc.snapshot('token')['diagnostics'],{'books':0,'blocks':0,'highlights':0,'block_types':{}})
     def test_pages_cache_and_stale(self):
         calls=[]; failing=[False]
         def transport(token,method,path,body=None):

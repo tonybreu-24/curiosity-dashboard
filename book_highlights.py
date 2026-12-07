@@ -4,6 +4,7 @@ Call BookHighlights.snapshot(existing_notion_token) from the authenticated serve
 import datetime as dt
 import hashlib
 import json
+import re
 import threading
 import time
 from urllib import request, error, parse
@@ -26,29 +27,38 @@ def page_url(id):
 
 
 def extract_highlight(page, block):
-    """Only accept text with an explicit source/location link, not surrounding notes."""
+    """Read explicit location markers, regardless of Notion rich-text segmentation.
+
+    Preserve source links when available; otherwise link to the exact Notion block.
+    Do not treat arbitrary notes as quotations.
+    """
     kind = block.get('type')
-    if kind not in ('paragraph', 'quote', 'bulleted_list_item', 'numbered_list_item'):
+    if kind not in ('paragraph', 'quote', 'bulleted_list_item', 'numbered_list_item', 'callout'):
         return None
     runs = block.get(kind, {}).get('rich_text', [])
-    for i, run in enumerate(runs):
+    full = rich_text(runs).strip()
+    marker = re.search(r'\s*\(?\[?(Location|Page)\s+([\w.,–—-]+)\]?\)?\s*$', full, re.I)
+    if not marker or not block.get('id'):
+        return None
+    quote = full[:marker.start()].rstrip(' ([\t\n')
+    if not quote: return None
+    label = marker.group(1) + ' ' + marker.group(2)
+    source = ''
+    for run in reversed(runs):
         url = run.get('href') or (run.get('text', {}).get('link') or {}).get('url') or ''
-        label = rich_text([run]).strip().strip('()')
-        parsed = parse.urlparse(url)
-        if parsed.scheme != 'https' or parsed.hostname not in ('readwise.io', 'www.readwise.io') or not label.lower().startswith(('location ', 'page ')):
-            continue
-        quote = rich_text(runs[:i]).rstrip()
-        if quote.endswith('('):
-            quote = quote[:-1].rstrip()
-        if not quote or not block.get('id'):
-            return None
-        props = page.get('properties', {})
-        relations = props.get('Reading History', {}).get('relation', [])
-        return {'id': block['id'], 'title': prop_text(props, 'Title') or prop_text(props, 'Full Title'),
-                'author': prop_text(props, 'Author'), 'text': quote, 'location': label,
-                'source_url': url, 'notion_url': page.get('url') or page_url(page['id']),
-                'reading_url': page_url(relations[0]['id']) if len(relations) == 1 else ''}
-    return None
+        try: parsed = parse.urlparse(url)
+        except ValueError: continue
+        if parsed.scheme == 'https' and parsed.hostname and (parsed.hostname in ('readwise.io', 'www.readwise.io', 'read.amazon.com') or parsed.hostname == 'amazon.com' or parsed.hostname.endswith('.amazon.com')):
+            source = url
+            break
+    props = page.get('properties', {})
+    title = prop_text(props, 'Title') or prop_text(props, 'Full Title') or next((rich_text(v.get('title', [])) for v in props.values() if v.get('type') == 'title'), '')
+    relations = props.get('Reading History', {}).get('relation', [])
+    notion = page.get('url') or page_url(page['id'])
+    return {'id': block['id'], 'title': title,
+            'author': prop_text(props, 'Author'), 'text': quote, 'location': label,
+            'source_url': source or notion.split('#')[0]+'#'+block['id'].replace('-', ''), 'notion_url': notion,
+            'reading_url': page_url(relations[0]['id']) if len(relations) == 1 else ''}
 
 
 class BookHighlights:
@@ -121,18 +131,28 @@ class BookHighlights:
                     {'filter': {'property':'Category', 'select':{'equals':'Books'}}}))
                 highlights = {}
                 updated = {}
+                block_count = 0
+                types = {}
                 for p in pages:
                     if p.get('archived') or p.get('in_trash'): continue
                     stamp = p.get('last_edited_time')
                     prior = self.pages.get(p['id'])
                     if stamp and prior and prior[0] == stamp:
-                        rows = prior[1]
+                        rows, count, kinds = prior[1:]
                     else:
-                        rows = [h for b in self._blocks(token, p['id']) if (h:=extract_highlight(p,b)) and h['title']]
-                    updated[p['id']] = (stamp,rows)
+                        blocks = list(self._blocks(token, p['id']))
+                        count = len(blocks)
+                        kinds = {}
+                        for b in blocks:
+                            k = b.get('type', 'unknown'); kinds[k] = kinds.get(k, 0) + 1
+                        rows = [h for b in blocks if (h:=extract_highlight(p,b)) and h['title']]
+                    block_count += count
+                    for k, n in kinds.items(): types[k] = types.get(k,0) + n
+                    updated[p['id']] = (stamp,rows,count,kinds)
                     highlights.update((h['id'],h) for h in rows)
                 self.pages = updated
                 self.cache = {'highlights': sorted(highlights.values(),key=lambda h:h['id']),
+                              'diagnostics': {'books': len(updated), 'blocks': block_count, 'highlights': len(highlights), 'block_types': types},
                               'synced_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'stale': False}
                 self.last_success = time.monotonic()
                 return self.cache

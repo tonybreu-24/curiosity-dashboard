@@ -1,0 +1,9 @@
+Curiosity 1.8.7 — book highlight extraction and diagnostics
+
+Based on the complete 1.8.6 release. Replace the files in your existing repository and deploy on Render. No new environment variables or Notion writes. Existing Notion permissions still apply.
+
+Book highlights now accept a trailing Location or Page marker even when Notion splits it into multiple rich-text runs or omits a hyperlink. When a Kindle/Readwise link cannot be recovered, the link points to the original Notion block instead. Unmarked notes remain excluded.
+
+An empty sync now shows counts for book pages, blocks scanned and highlights extracted rather than claiming success. Zero books suggests the data source/filter/access needs inspection; zero blocks suggests page content retrieval; positive blocks with zero highlights suggests an unsupported export format. These are diagnostic possibilities, not proven causes.
+
+Offline tests pass; actual Render API response not inspected. If the issue persists, report the counts displayed under From your books.
