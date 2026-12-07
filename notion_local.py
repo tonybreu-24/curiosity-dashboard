@@ -1,5 +1,7 @@
 import json, os, urllib.request, urllib.error, urllib.parse, uuid, re, time, tempfile
 from pathlib import Path
+from book_highlights import BookSync
+BOOKS = BookSync()
 DATA='134dd2d1-3880-4513-8ad4-dfd07171ba19'
 TOKEN=Path(os.environ['CURIOSITY_DATA'])/'.curiosity-notion-token'
 def api(path,body=None,method=None):
@@ -31,6 +33,10 @@ def dispatch(action,b):
         os.chmod(TOKEN,0o600)
         return {'name':api('data_sources/'+DATA).get('object')}
     if action=='ideas':return {'ideas':rows()}
+    if action=='books':
+        token=TOKEN.read_text().strip() if TOKEN.exists() else ''
+        if not token:raise ValueError('Connect Notion in Settings first.')
+        return BOOKS.status(token)
     if action not in ('create','update'):raise ValueError('Unknown action')
     pmid=str(b['pmid']);title=b['title'].strip();note=b.get('note','').strip()
     if not re.fullmatch(r'\d{1,12}',pmid) or not title or len(title)>1900 or len(note)>10000:raise ValueError('Invalid article or note.')
