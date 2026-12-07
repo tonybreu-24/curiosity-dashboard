@@ -1,0 +1,60 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(__dirname+'/index.html','utf8');
+const lines=html.split('\n');const pick=n=>lines.find(l=>l.startsWith(n));
+const src=['const clinicalBank=','function recallDue','function recallPick','function archiveSlot','function archivePool','function archivePick'].map(pick).join('\n');
+vm.runInNewContext(src+`
+assert.equal(clinicalBank.length,7);
+assert.equal(recallPick(clinicalBank,{day:'2026-12-03',id:'type-b-2024',completed:true},'2026-12-03').id,'01-receptor');
+assert.equal(recallDue('2026-12-31',2),'2027-01-03');
+assert.equal(recallPick(clinicalBank,{day:'2026-12-03',id:'02-oxalate'},'2026-12-03').id,'02-oxalate');
+assert.equal(recallPick([],{},'2026-12-03'),null);
+const a=t=>archiveSlot(new Date(t));
+assert.equal(a('2026-12-03T10:00Z'),a('2026-12-03T09:59Z')+1);
+assert.equal(a('2026-12-03T22:00Z'),a('2026-12-03T21:59Z')+1);
+assert.equal(a('2026-12-04T05:00Z'),a('2026-12-03T22:00Z'));
+assert.equal(a('2026-07-01T09:00Z'),a('2026-07-01T08:59Z')+1);
+const pool=Array.from({length:120},(_,i)=>({id:String(i).padStart(3,'0'),done:true,published_excerpt:'text',excerpt_source:'https://example.org'}));
+assert.equal(new Set(Array.from({length:120},(_,i)=>archivePick(pool,i).id)).size,120);
+assert.equal(archivePick([],0),null);
+`,{assert});
+assert.match(html,/Generation Characteristics/);assert.match(html,/q\.chatUrl\?/);assert.match(html,/Previous editions/);console.log('14 assertions passed');
+const importSrc=['function validateClinicalBank','function mergeClinicalBank','function recallPick'].map(pick).join('\n');
+const sample={id:'case-001',domain:'Medicine',kind:'Mechanism',question:'Test question?',answer:'Test answer',source:'Test fixture',url:'https://doi.org/example',chatUrl:'https://chatgpt.com/c/example'};
+vm.runInNewContext(importSrc+`
+assert.equal(validateClinicalBank([sample])[0].id,'case-001');
+assert.equal(validateClinicalBank({questions:[sample]}).length,1);
+assert.throws(()=>validateClinicalBank([sample,sample]),/duplicate/);
+assert.throws(()=>validateClinicalBank([{...sample,id:'__proto__'}]),/Invalid/);
+assert.throws(()=>validateClinicalBank([{...sample,chatUrl:'javascript:alert(1)'}]),/HTTPS/);
+assert.throws(()=>validateClinicalBank([{...sample,answer:''}]),/missing/);
+assert.equal(mergeClinicalBank([sample],[{...sample,answer:'Updated'}]).length,1);
+assert.equal(mergeClinicalBank([sample],[{...sample,answer:'Updated'}])[0].answer,'Updated');
+assert.equal(mergeClinicalBank([sample],[{...sample,id:'case-002'}]).length,2);
+assert.equal(recallPick([sample],{history:{'case-001':{due:'2027-01-01'}}},'2026-12-03'),null);
+`,{assert,sample});
+assert.match(html,/save-state.*aria-pressed/);assert.match(html,/read-state.*aria-pressed/);assert.doesNotMatch(html,/<summary>More<\/summary>/);assert.match(html,/>Analyze Paper<\/button>/);assert.match(html,/Discover · Connect · Retain/);console.log('15 additional assertions passed');
+const briefSrc=['function briefingIndex','function briefingPaper','function briefingResearch','function briefingStats','function briefingClip'].map(pick).join('\n');
+vm.runInNewContext(briefSrc+`
+const a={a:{id:'a',title:'A'}},b={a:{id:'b',title:'B'}},c={a:{id:'c',title:'C'}};const day='2026-12-03';
+assert.equal(briefingPaper([],{},day,null),null);
+assert.equal(briefingPaper([a,b],{a:true},day,null).a.id,'b');
+assert.equal(briefingPaper([a,b],{a:true},day,{day,id:'a'}).a.id,'a');
+assert.equal(briefingPaper([b],{},day,{day,id:'a'}).a.id,'b');
+assert.notEqual(briefingPaper([a,b,c],{},day,null).a.id,briefingPaper([a,b,c],{},'2026-12-04',null).a.id);
+assert.equal(briefingResearch([{id:'a',title:'A',active_research:false},{id:'b',title:'B',active_research:true}],day).id,'b');
+assert.equal(briefingResearch([],day),null);
+const stats=briefingStats({a:{id:'a',markedAt:'2026-12-03T12:00Z'},b:{id:'b',markedAt:'2026-11-20T12:00Z'},c:{id:'c',markedAt:'2026-12-03T12:00Z'}},{a:true,b:true,c:false},{history:{a:{last:day},b:{last:day},c:{last:'2026-12-02'},d:{last:'2026-11-20'}}},day);
+assert.equal(stats.reads,1);assert.equal(stats.recallDays,2);
+assert.equal(briefingClip('Short'), 'Short');assert.ok(briefingClip('one two three four',8).endsWith('…'));
+`,{assert});console.log('11 briefing assertions passed');
+
+vm.runInNewContext(src+`assert.equal(clinicalBank.filter(q=>q.chatUrl).length,6);assert.equal(clinicalBank.find(q=>q.id==='03-ammonia').chatUrl,'');assert.equal(archivePool([{id:'a',done:true,published_excerpt:'a',excerpt_source:'https://x.com/a'},{id:'b',done:true,published_excerpt:'b',excerpt_source:''}]).length,1);`,{assert});
+vm.runInNewContext(importSrc+`assert.equal(validateClinicalBank([{...sample,url:'',chatUrl:'',chat_url:sample.chatUrl,publication_url:sample.url}])[0].chatUrl,sample.chatUrl);assert.equal(mergeClinicalBank([sample],[{...sample,chatUrl:'',url:''}])[0].chatUrl,sample.chatUrl);assert.equal(mergeClinicalBank([sample],[{...sample,chatUrl:'',url:''}])[0].url,sample.url);`,{assert,sample});console.log('6 source and archive assertions passed');
+const booksSrc=['const stopWords=','function tokens','function bookPool','function bookPick','function bookMatches'].map(pick).join('\n');
+vm.runInNewContext(booksSrc+`
+const b={id:'a',title:'Example book',text:'Moral intuition precedes strategic reasoning',notion_url:'https://example.org/a'};
+assert.equal(bookPool([b,b,{...b,id:'bad',notion_url:'javascript:bad'}]).length,1);
+assert.equal(bookPick([b],-1).id,'a');assert.equal(bookPick([],0),null);
+assert.equal(bookMatches({title:'Moral intuition and ethical judgments'},[b]).length,1);
+assert.equal(bookMatches({title:'Pulmonary hypertension'},[b]).length,0);
+`,{assert});console.log('5 book highlight assertions passed');
